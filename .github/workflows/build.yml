@@ -72,6 +72,13 @@ jobs:
             sed -i '0,/^import /s//import android.telecom.CallAudioState\nimport /' "$F"
           fi
 
+      - name: Known fix (RegexOption or)
+        shell: bash
+        run: |
+          find "$PROJECT_DIR" -name "*.kt" -exec sed -i -E 's/RegexOption\.([A-Z_]+) or RegexOption\.([A-Z_]+)/setOf(RegexOption.\1, RegexOption.\2)/g' {} +
+          echo "Fix ke baad:"
+          grep -rn "setOf(RegexOption" "$PROJECT_DIR" --include=*.kt | head -n 10 || true
+
       - name: Write auto-fixer
         shell: bash
         run: |

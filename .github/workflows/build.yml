@@ -1,71 +1,123 @@
-name: Build APK
-on: workflow_dispatch
+name: Build Jarvis APK
+
+on:
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - uses: actions/setup-java@v4
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
-      - name: Tools install karo
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf automake libtool pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev
-          pip install --upgrade buildozer Cython==0.29.33 virtualenv
+      - name: Setup Gradle 8.2.1 (backup)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.2.1
+          cache-disabled: true
 
-      - name: Zip download karo
-        run: |
-          gh release download v1 -p "Jarvis.zip" -R ${{ github.repository }}
-          unzip -q Jarvis.zip -d app
+      - name: Zip lao aur extract karo
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-
-      - name: APK banao
         run: |
-          cd "$(dirname "$(find app -name main.py | head -1)")"
-          [ -f buildozer.spec ] || buildozer init
-          sed -i 's/^title *=.*/title = JARVIS/' buildozer.spec
-          sed -i 's/^package.name *=.*/package.name = jarvis/' buildozer.spec
-          sed -i 's/^package.domain *=.*/package.domain = org.jarvis/' buildozer.spec
-          sed -i 's/^#* *android.accept_sdk_license.*/android.accept_sdk_license = True/' buildozer.spec
-          sed -i 's/^#* *android.api *=.*/android.api = 34/' buildozer.spec
-          echo "===== REQUIREMENTS ====="
-          grep "^requirements" buildozer.spec || echo "requirements line nahi mili"
+          shopt -s nullglob
+          rm -rf _src _dl && mkdir _src _dl
+          P=( *.001 )
+          if [ ${#P[@]} -ge 1 ]; then
+            echo "Repo mein parts mile: ${P[0]}"
+            7z x -y -o_src "${P[0]}"
+          else
+            echo "Repo mein parts nahi, Release v1 se download kar rahe hain"
+            gh release download v1 -R "$GITHUB_REPOSITORY" -D _dl || { echo "::error::Release v1 nahi mili"; exit 1; }
+            ls -la _dl
+            D=( _dl/*.001 )
+            if [ ${#D[@]} -ge 1 ]; then FIRST="${D[0]}"; else Z=( _dl/*.zip ); FIRST="${Z[0]}"; fi
+            [ -z "$FIRST" ] && { echo "::error::Release mein zip ya .001 file nahi mili"; exit 1; }
+            7z x -y -o_src "$FIRST"
+          fi
+          for Z in $(find _src -maxdepth 2 -type f \( -iname "*.zip" -o -iname "*.7z" \)); do
+            7z x -y -o_src/inner "$Z"
+          done
+          F=$(find _src -name settings.gradle.kts -o -name settings.gradle | head -n 1)
+          if [ -z "$F" ]; then echo "::error::Project nahi mila"; find _src | head -n 40; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$F")" >> "$GITHUB_ENV"
+          echo "Project mila: $(dirname "$F")"
 
-          echo "===== PEHLA RUN (fail hona normal hai) ====="
-          buildozer android debug || true
-
-          echo "===== BUILD-TOOLS 34 INSTALL ====="
-          SDK=$HOME/.buildozer/android/platform/android-sdk
-          yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-34" "platform-tools" || true
-          ls $SDK/build-tools
-
-          echo "===== ASLI BUILD ====="
-          sed -i 's/^#* *android.skip_update.*/android.skip_update = True/' buildozer.spec
-          set -o pipefail
-          buildozer -v android debug 2>&1 | tee $GITHUB_WORKSPACE/build.log
-
-      - name: ASLI ERROR YAHAN DEKHO
-        if: failure()
+      - name: App ka naam JARVIS
+        shell: bash
         run: |
-          grep -n -i -E "error|failed|no module|not found|cannot" build.log | grep -v "^.*# *[A-Z_]* = " | tail -40 || echo "log nahi mila"
+          for F in $(find "$PROJECT_DIR" -path "*res/values/strings.xml"); do
+            sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">JARVIS</string>|' "$F"
+          done
 
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: JARVIS-apk
-          path: app/**/bin/*.apk
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
 
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Known fix (CallAudioState import)
+        shell: bash
+        run: |
+          F=$(find "$PROJECT_DIR" -name JarvisInCallService.kt | head -n 1)
+          if [ -n "$F" ] && ! grep -q "^import android.telecom.CallAudioState" "$F"; then
+            sed -i '0,/^import /s//import android.telecom.CallAudioState\nimport /' "$F"
+          fi
+
+      - name: Write auto-fixer
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/autofix.py" <<'PY'
+          import re, sys
+          IMPORTS = {x.split(".")[-1]: x for x in """android.telecom.CallAudioState android.telecom.TelecomManager android.telecom.VideoProfile android.telecom.Call android.content.Context android.content.Intent android.net.Uri android.os.Build android.os.Bundle android.os.Handler android.os.Looper android.provider.Settings android.util.Log android.widget.Toast java.io.File java.util.Locale java.util.Date java.net.URL org.json.JSONObject org.json.JSONArray android.media.AudioManager android.content.pm.PackageManager android.Manifest android.graphics.Color androidx.core.content.FileProvider androidx.core.app.NotificationManagerCompat java.util.concurrent.Executors java.text.SimpleDateFormat android.bluetooth.BluetoothAdapter android.bluetooth.BluetoothDevice android.view.KeyEvent android.view.View android.view.Gravity android.speech.tts.TextToSpeech android.content.ComponentName android.app.PendingIntent android.app.NotificationManager android.app.NotificationChannel android.app.Activity android.app.Service android.os.IBinder android.content.SharedPreferences android.content.BroadcastReceiver android.content.IntentFilter""".split()}
+          log = open(sys.argv[1], errors="ignore").read()
+          changed = 0
+          for path, name in set(re.findall(r"e: (?:file://)?(/\S+?\.kt):\d+:\d+ Unresolved reference: (\w+)", log)):
+              fq = IMPORTS.get(name)
+              if not fq:
+                  continue
+              src = open(path).read()
+              if re.search(r"^import %s\s*$" % re.escape(fq), src, re.M):
+                  continue
+              src = re.sub(r"^(import )", "import " + fq + "\n" + r"\1", src, count=1, flags=re.M)
+              open(path, "w").write(src)
+              changed += 1
+          sys.exit(0 if changed else 3)
+          PY
+
+      - name: Build debug APK (auto-fix ke saath)
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          if [ -f gradlew ]; then chmod +x gradlew; G=./gradlew; else echo "gradlew nahi mila, backup Gradle use kar rahe hain"; G=gradle; fi
+          OK=0
+          for i in 1 2 3; do
+            set +e
+            $G assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            if [ "$RC" -eq 0 ]; then OK=1; break; fi
+            python3 "$RUNNER_TEMP/autofix.py" build.log || break
+          done
+          if [ "$OK" -ne 1 ]; then
+            echo "::error::Build fail. Errors neeche:"
+            grep -E "^e: |error:|What went wrong" -A1 build.log | head -n 60
+            exit 1
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
+          name: JARVIS-debug-apk
+          path: "**/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error

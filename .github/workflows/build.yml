@@ -30,7 +30,6 @@ jobs:
 
       - name: APK banao
         run: |
-          set -o pipefail
           cd "$(dirname "$(find app -name main.py | head -1)")"
           [ -f buildozer.spec ] || buildozer init
           sed -i 's/^title *=.*/title = JARVIS/' buildozer.spec
@@ -39,17 +38,25 @@ jobs:
           sed -i 's/^#* *android.accept_sdk_license.*/android.accept_sdk_license = True/' buildozer.spec
           sed -i 's/^#* *android.api *=.*/android.api = 34/' buildozer.spec
           echo "===== REQUIREMENTS ====="
-          grep "^requirements" buildozer.spec
+          grep "^requirements" buildozer.spec || echo "requirements line nahi mili"
+
+          echo "===== PEHLA RUN (fail hona normal hai) ====="
           buildozer android debug || true
+
+          echo "===== BUILD-TOOLS 34 INSTALL ====="
           SDK=$HOME/.buildozer/android/platform/android-sdk
-          yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-34" "platform-tools"
+          yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-34" "platform-tools" || true
+          ls $SDK/build-tools
+
+          echo "===== ASLI BUILD ====="
           sed -i 's/^#* *android.skip_update.*/android.skip_update = True/' buildozer.spec
+          set -o pipefail
           buildozer -v android debug 2>&1 | tee $GITHUB_WORKSPACE/build.log
 
       - name: ASLI ERROR YAHAN DEKHO
         if: failure()
         run: |
-          grep -n -i -E "error|failed|no module|not found|cannot" build.log | grep -v "^.*# *[A-Z_]* = " | tail -40
+          grep -n -i -E "error|failed|no module|not found|cannot" build.log | grep -v "^.*# *[A-Z_]* = " | tail -40 || echo "log nahi mila"
 
       - uses: actions/upload-artifact@v4
         if: success()
